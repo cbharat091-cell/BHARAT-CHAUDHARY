@@ -1,0 +1,130 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId}
+    // Fields:
+    //   - uid: string (required) - Firebase Auth UID
+    //   - name: string (required) - User's full name
+    //   - email: string (required) - User's email
+    //   - phone: string (optional) - User's phone number
+    //   - role: string (required) - 'user' or 'admin'
+    //   - walletBalance: number (required) - User's wallet balance
+    //   - createdAt: string (required) - ISO 8601 date string
+    //
+    // Collection: matches
+    // Document ID: {matchId}
+    // Fields:
+    //   - title: string (required)
+    //   - status: string (required) - 'upcoming', 'live', 'completed'
+    //   - startTime: string (required)
+    //   - teamA: string (required)
+    //   - teamB: string (required)
+    //
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin') ||
+        (request.auth.token.email == "cbharat02312@gmail.com" && request.auth.token.email_verified == true)
+      );
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) || request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) || request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string && dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$");
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      let allowedFields = ['uid', 'name', 'email', 'phone', 'role', 'walletBalance', 'createdAt'];
+      return hasOnlyAllowedFields(allowedFields) &&
+             data.uid is string && data.uid.size() > 0 && data.uid.size() < 128 &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.email is string && isValidEmail(data.email) &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() < 20)) &&
+             data.role in ['user', 'admin'] &&
+             data.walletBalance is number && data.walletBalance >= 0 &&
+             data.createdAt is string && isValidDateString(data.createdAt);
+    }
+
+    function isValidMatch(data) {
+      let allowedFields = ['title', 'status', 'startTime', 'teamA', 'teamB'];
+      return hasOnlyAllowedFields(allowedFields) &&
+             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
+             data.status in ['upcoming', 'live', 'completed'] &&
+             data.startTime is string && isValidDateString(data.startTime) &&
+             data.teamA is string && data.teamA.size() > 0 && data.teamA.size() < 100 &&
+             data.teamB is string && data.teamB.size() > 0 && data.teamB.size() < 100;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      
+      allow create: if isAuthenticated() && 
+                       isOwner(userId) &&
+                       isValidUser(request.resource.data) && 
+                       uidUnchanged() &&
+                       (request.resource.data.role == 'user' || isAdmin()) &&
+                       request.resource.data.walletBalance == 0;
+                       
+      allow update: if isAuthenticated() && 
+                       isValidUser(request.resource.data) && 
+                       uidNotModified() &&
+                       (
+                         (isOwner(userId) && request.resource.data.role == resource.data.role && request.resource.data.walletBalance == resource.data.walletBalance && request.resource.data.createdAt == resource.data.createdAt) || 
+                         isAdmin()
+                       );
+                       
+      allow delete: if isAdmin();
+    }
+
+    match /matches/{matchId} {
+      allow read: if true; // Publicly readable for the app to show matches
+      allow create: if isAdmin() && isValidMatch(request.resource.data);
+      allow update: if isAdmin() && isValidMatch(request.resource.data);
+      allow delete: if isAdmin();
+    }
+  }
+}
